@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">學習守護</string>
+    <string name="accessibility_service_label">學習守護（背景視窗保護）</string>
+    <string name="accessibility_service_description">於背景偵測目前顯示之應用程式（含分割畫面與子母畫面），依家長設定之學習白名單與每日使用配額自動保護，不會蒐集或上傳任何個人資料。</string>
+    <string name="device_admin_label">學習守護防移除保護</string>
+    <string name="device_admin_description">啟用後可防止應用程式在未經家長同意下被直接解除安裝。</string>
+</resources>

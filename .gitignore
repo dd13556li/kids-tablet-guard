@@ -1,0 +1,18 @@
+# Gradle / Android build outputs
+.gradle/
+build/
+app/build/
+local.properties
+*.iml
+.idea/
+.cxx/
+captures/
+*.hprof
+
+# Keystores (keep personal release keystores outside git; see docs)
+*.jks
+*.keystore
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
