@@ -12,8 +12,8 @@ android {
         applicationId = "com.kidstablet.guard"
         minSdk = 29
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.0.1"
+        versionCode = 3
+        versionName = "1.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -74,8 +74,7 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
 
-    // Security & Biometric
-    implementation("androidx.security:security-crypto:1.1.0-alpha06")
+    // Biometric authentication
     implementation("androidx.biometric:biometric:1.1.0")
 
     // Coroutines

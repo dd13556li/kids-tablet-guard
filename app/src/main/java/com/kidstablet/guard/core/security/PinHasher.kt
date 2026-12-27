@@ -11,7 +11,7 @@ import javax.crypto.spec.PBEKeySpec
  */
 object PinHasher {
     private const val ALGORITHM = "PBKDF2WithHmacSHA256"
-    private const val ITERATIONS = 120_000
+    private const val ITERATIONS = 30_000
     private const val KEY_LENGTH_BITS = 256
     private const val SALT_BYTES = 16
     private val RECOVERY_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789".toCharArray()

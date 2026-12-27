@@ -63,10 +63,12 @@ import kotlinx.coroutines.withContext
 class MainActivity : FragmentActivity() {
 
     private var unlockedState = mutableStateOf(false)
+    private var suppressAutoLockOnce = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val app = application as GuardApplication
+        app.stateRepository.refreshSystemExemptPackages()
         if (app.authManager.isOnboardingDone()) {
             GuardForegroundService.start(this)
         }
@@ -77,7 +79,11 @@ class MainActivity : FragmentActivity() {
                     activity = this,
                     app = app,
                     isUnlocked = unlockedState.value,
-                    onUnlocked = { unlockedState.value = true }
+                    onUnlocked = { unlockedState.value = true },
+                    onLaunchingSystemSettings = {
+                        suppressAutoLockOnce = true
+                        app.stateRepository.grantParentSetupGrace(3)
+                    }
                 )
             }
         }
@@ -85,9 +91,13 @@ class MainActivity : FragmentActivity() {
 
     override fun onStop() {
         super.onStop()
-        // Automatically lock parent console whenever app moves to background
-        // (except while completing initial onboarding so user can jump into Settings smoothly)
+        // Automatically lock parent console whenever app moves to background,
+        // except when completing initial onboarding or jumping directly into Android Settings to grant permissions.
         val app = application as GuardApplication
+        if (suppressAutoLockOnce) {
+            suppressAutoLockOnce = false
+            return
+        }
         if (app.authManager.isOnboardingDone()) {
             unlockedState.value = false
         }
@@ -100,7 +110,8 @@ private fun MainRoot(
     activity: FragmentActivity,
     app: GuardApplication,
     isUnlocked: Boolean,
-    onUnlocked: () -> Unit
+    onUnlocked: () -> Unit,
+    onLaunchingSystemSettings: () -> Unit
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -112,6 +123,7 @@ private fun MainRoot(
         val obs = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 permissionHealth = PermissionChecker.inspect(context)
+                app.stateRepository.refreshSystemExemptPackages()
             }
         }
         lifecycleOwner.lifecycle.addObserver(obs)
@@ -121,6 +133,7 @@ private fun MainRoot(
     if (!onboardingDone) {
         OnboardingScreen(
             authManager = app.authManager,
+            onLaunchingSystemSettings = onLaunchingSystemSettings,
             onCompleted = {
                 onboardingDone = true
                 onUnlocked()
@@ -142,6 +155,7 @@ private fun MainRoot(
         OnboardingScreen(
             authManager = app.authManager,
             onlyPermissionStep = true,
+            onLaunchingSystemSettings = onLaunchingSystemSettings,
             onCompleted = {
                 permissionHealth = PermissionChecker.inspect(context)
                 showPermissionSheet = false

@@ -3,6 +3,7 @@ package com.kidstablet.guard.data
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.graphics.drawable.Drawable
 import android.view.accessibility.AccessibilityManager
@@ -59,12 +60,15 @@ class InstalledAppsRepository(private val context: Context) {
     }
 
     /**
-     * Dynamically resolves current Home launcher, active IME, and enabled Accessibility Services
-     * so we never block the home screen, keyboard, or floating volume/assistant menus.
+     * Dynamically resolves current Home launcher, active IME, enabled Accessibility Services,
+     * and non-launcher system helper components (One UI 9 Now Bar, Samsung 協助工具, dialogs, etc.)
+     * so we NEVER trap the user by blocking invisible system overlays, while still locking all
+     * launchable apps and PROTECTED_SYSTEM_PACKAGES.
      */
     fun resolveDynamicSystemExemptPackages(): Set<String> {
         val exempt = mutableSetOf<String>()
         exempt.add(context.packageName)
+        exempt.add("android")
 
         // Active Home Launcher(s)
         val homeIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
@@ -84,7 +88,25 @@ class InstalledAppsRepository(private val context: Context) {
             info.resolveInfo?.serviceInfo?.packageName?.let { exempt.add(it) }
         }
 
-        // Never exempt protected system packages even if matched
+        // All pre-installed system components that have NO launcher icon (system UI helpers, One UI 9 widgets,
+        // biometric/bluetooth/volume dialogs, OAuth/WebView providers, etc.)
+        runCatching {
+            val launcherIntent = Intent(Intent.ACTION_MAIN, null).apply {
+                addCategory(Intent.CATEGORY_LAUNCHER)
+            }
+            val launchablePackages = pm.queryIntentActivities(launcherIntent, 0)
+                .mapNotNull { it.activityInfo?.packageName }
+                .toSet()
+
+            pm.getInstalledApplications(0).forEach { appInfo ->
+                val isSystem = (appInfo.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0
+                if (isSystem && appInfo.packageName !in launchablePackages) {
+                    exempt.add(appInfo.packageName)
+                }
+            }
+        }
+
+        // Never exempt explicitly protected high-risk system packages (Settings, Play Store, Circle to Search, etc.)
         exempt.removeAll(GuardPolicyEngine.PROTECTED_SYSTEM_PACKAGES)
         return exempt
     }

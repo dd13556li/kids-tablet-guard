@@ -73,8 +73,16 @@ class GuardStateRepository(
 
     fun setGuardEnabled(enabled: Boolean) {
         engine.setGuardEnabled(enabled)
-        prefs.edit().putBoolean(KEY_GUARD_ENABLED, enabled).apply()
+        prefs.edit().putBoolean(KEY_GUARD_ENABLED, enabled).commit()
         publishSnapshot()
+    }
+
+    fun grantParentSetupGrace(durationMinutes: Int = 3) {
+        engine.grantParentSetupGrace(durationMinutes)
+    }
+
+    fun recordBlockAndCheckCircuitBreaker(packageName: String): Boolean {
+        return engine.recordBlockAndCheckCircuitBreaker(packageName)
     }
 
     fun setBedtimeConfig(config: BedtimeConfig) {
@@ -216,7 +224,8 @@ class GuardStateRepository(
     }
 
     private fun loadPersistedState() {
-        engine.setGuardEnabled(prefs.getBoolean(KEY_GUARD_ENABLED, true))
+        // Default OFF on fresh install so onboarding & permission setup can never lock out Settings
+        engine.setGuardEnabled(prefs.getBoolean(KEY_GUARD_ENABLED, false))
 
         prefs.getString(KEY_BEDTIME_JSON, null)?.let { raw ->
             runCatching {

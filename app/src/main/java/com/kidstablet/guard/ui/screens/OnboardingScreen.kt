@@ -51,7 +51,6 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.kidstablet.guard.core.security.ParentAuthManager
 import com.kidstablet.guard.core.security.PinHasher
 import com.kidstablet.guard.core.util.PermissionChecker
-import com.kidstablet.guard.core.util.PermissionHealth
 import com.kidstablet.guard.service.GuardForegroundService
 import com.kidstablet.guard.ui.components.PinPadPanel
 import com.kidstablet.guard.ui.theme.GuardPrimaryContainer
@@ -63,6 +62,7 @@ import com.kidstablet.guard.ui.theme.GuardWarningText
 fun OnboardingScreen(
     authManager: ParentAuthManager,
     onlyPermissionStep: Boolean = false,
+    onLaunchingSystemSettings: () -> Unit = {},
     onCompleted: () -> Unit
 ) {
     var step by remember { mutableIntStateOf(if (onlyPermissionStep) 2 else 0) }
@@ -82,7 +82,7 @@ fun OnboardingScreen(
     ) {
         when (step) {
             0 -> {
-                Spacer(Modifier.height(24.dp))
+                Spacer(Modifier.height(16.dp))
                 Text(
                     text = "歡迎使用「學習守護」",
                     style = MaterialTheme.typography.headlineMedium,
@@ -94,13 +94,14 @@ fun OnboardingScreen(
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Spacer(Modifier.height(24.dp))
+                Spacer(Modifier.height(18.dp))
 
                 PinPadPanel(
                     title = if (!isConfirmingPin) "輸入新家長 PIN 碼" else "請再輸入一次確認",
-                    subtitle = if (!isConfirmingPin) "未來隨時可在設定中修改，亦支援電源鍵指紋解鎖" else "確保兩次輸入一致",
+                    subtitle = if (!isConfirmingPin) "預設顯示數字方便核對，未來亦支援指紋解鎖" else "確認兩次輸入的數字完全相同",
                     pin = if (!isConfirmingPin) firstPin else confirmPin,
                     errorText = pinError,
+                    allowToggleVisibility = true,
                     onPinChange = { value ->
                         pinError = null
                         if (!isConfirmingPin) firstPin = value else confirmPin = value
@@ -119,8 +120,14 @@ fun OnboardingScreen(
                                 isConfirmingPin = false
                                 firstPin = ""
                             } else {
-                                generatedRecoveryCode = authManager.setupInitialPin(firstPin)
-                                step = 1
+                                runCatching {
+                                    authManager.setupInitialPin(firstPin)
+                                }.onSuccess { recovery ->
+                                    generatedRecoveryCode = recovery
+                                    step = 1
+                                }.onFailure { err ->
+                                    pinError = err.message ?: "密碼儲存失敗，請重試"
+                                }
                             }
                         }
                     }
@@ -145,7 +152,7 @@ fun OnboardingScreen(
                         )
                         Spacer(Modifier.height(10.dp))
                         Text(
-                            text = "如果未來忘記家長 PIN 碼，這組一次性書面救援碼是唯一重設密碼的方式。請用手機拍下或抄寫保存（不要存在小孩看得到的相簿裡）。",
+                            text = "如果未來忘記家長 PIN 碼，這組一次性書面救援碼可用於重設密碼。請用手機拍下或抄寫保存（不要存在小孩看得到的相簿裡）。",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -189,6 +196,7 @@ fun OnboardingScreen(
             else -> {
                 SamsungPermissionChecklistContent(
                     showStepHeader = !onlyPermissionStep,
+                    onLaunchingSystemSettings = onLaunchingSystemSettings,
                     onDone = {
                         authManager.setOnboardingDone(true)
                         onCompleted()
@@ -202,6 +210,7 @@ fun OnboardingScreen(
 @Composable
 fun SamsungPermissionChecklistContent(
     showStepHeader: Boolean,
+    onLaunchingSystemSettings: () -> Unit,
     onDone: () -> Unit
 ) {
     val context = LocalContext.current
@@ -224,17 +233,22 @@ fun SamsungPermissionChecklistContent(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
+    fun openSystemSettings(launch: () -> Unit) {
+        onLaunchingSystemSettings()
+        runCatching(launch)
+    }
+
     Column(
         modifier = Modifier.widthIn(max = 680.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text(
-            text = if (showStepHeader) "步驟 3 / 3：Samsung Tab S9 FE 權限設定" else "Samsung Tab S9 FE 權限檢查清單",
+            text = if (showStepHeader) "步驟 3 / 3：Samsung 平板權限設定" else "Samsung 平板權限檢查清單",
             style = MaterialTheme.typography.headlineSmall,
             fontWeight = FontWeight.Bold
         )
         Text(
-            text = "以下權限只需在初次安裝時開啟一次，之後日常使用皆自動在背景運作。",
+            text = "設定期間「學習守護」維持待機不攔截，不會反鎖系統設定；進入主控台核對規則後再由您手動啟用守護。",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -259,7 +273,11 @@ fun SamsungPermissionChecklistContent(
                     )
                     Spacer(Modifier.height(10.dp))
                     OutlinedButton(
-                        onClick = { context.startActivity(PermissionChecker.appDetailsIntent(context)) }
+                        onClick = {
+                            openSystemSettings {
+                                context.startActivity(PermissionChecker.appDetailsIntent(context))
+                            }
+                        }
                     ) {
                         Text("開啟應用程式資訊（解鎖受限制的設定）")
                     }
@@ -269,10 +287,14 @@ fun SamsungPermissionChecklistContent(
 
         PermissionItemCard(
             title = "1. 無障礙背景視窗守護（核心必開）",
-            description = "即時偵測一般視窗、分割畫面、彈出視窗、子母畫面與畫圈搜尋並攔截非白名單 App。",
+            description = "即時偵測未開放 App、分割畫面與子母畫面，不會影響三星協助工具浮動音量選單。",
             granted = health.accessibilityEnabled,
             actionText = "前往無障礙設定",
-            onAction = { context.startActivity(PermissionChecker.accessibilitySettingsIntent()) }
+            onAction = {
+                openSystemSettings {
+                    context.startActivity(PermissionChecker.accessibilitySettingsIntent())
+                }
+            }
         )
 
         PermissionItemCard(
@@ -280,15 +302,23 @@ fun SamsungPermissionChecklistContent(
             description = "防止三星 One UI 省電機制在背景關閉倒數計時器。",
             granted = health.batteryUnrestricted,
             actionText = "開啟電池豁免",
-            onAction = { context.startActivity(PermissionChecker.batteryOptimizationIntent(context)) }
+            onAction = {
+                openSystemSettings {
+                    context.startActivity(PermissionChecker.batteryOptimizationIntent(context))
+                }
+            }
         )
 
         PermissionItemCard(
             title = "3. 顯示於其他應用程式上層（建議開啟）",
-            description = "確保從攔截畫面點擊「家長指紋臨時放行」時能立即彈出驗證視窗。",
+            description = "開啟後可直接從攔截頁使用電源鍵指紋放行（未開啟仍可用遮罩內建 PIN 碼）。",
             granted = health.overlayGranted,
             actionText = "開啟懸浮權限",
-            onAction = { context.startActivity(PermissionChecker.overlaySettingsIntent(context)) }
+            onAction = {
+                openSystemSettings {
+                    context.startActivity(PermissionChecker.overlaySettingsIntent(context))
+                }
+            }
         )
 
         PermissionItemCard(
@@ -296,7 +326,11 @@ fun SamsungPermissionChecklistContent(
             description = "作為備援偵測引擎，強化背景計時與使用統計準確度。",
             granted = health.usageStatsGranted,
             actionText = "前往使用情況存取",
-            onAction = { context.startActivity(PermissionChecker.usageAccessSettingsIntent()) }
+            onAction = {
+                openSystemSettings {
+                    context.startActivity(PermissionChecker.usageAccessSettingsIntent())
+                }
+            }
         )
 
         PermissionItemCard(
@@ -306,17 +340,22 @@ fun SamsungPermissionChecklistContent(
             actionText = "允許通知",
             onAction = {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    onLaunchingSystemSettings()
                     notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                 }
             }
         )
 
         PermissionItemCard(
-            title = "6. 裝置管理員防解除安裝（防小五生刪除）",
-            description = "開啟後無法長按圖示直接刪除「學習守護」，須先由家長於安全設定頁關閉。",
+            title = "6. 裝置管理員防解除安裝（進階選配・建議試用順暢後再開）",
+            description = "開啟後無法長按圖示直接刪除 App。初次試用期間建議先略過，確認運作滿意後隨時可於設定頁開啟。",
             granted = health.deviceAdminActive,
-            actionText = "啟用防刪除保護",
-            onAction = { context.startActivity(PermissionChecker.deviceAdminIntent(context)) }
+            actionText = "選配啟用",
+            onAction = {
+                openSystemSettings {
+                    context.startActivity(PermissionChecker.deviceAdminIntent(context))
+                }
+            }
         )
 
         Spacer(Modifier.height(8.dp))

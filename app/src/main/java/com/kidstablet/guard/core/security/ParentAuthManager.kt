@@ -7,8 +7,6 @@ import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
-import androidx.security.crypto.EncryptedSharedPreferences
-import androidx.security.crypto.MasterKey
 import kotlin.math.ceil
 
 sealed class PinVerifyResult {
@@ -17,9 +15,15 @@ sealed class PinVerifyResult {
     data class LockedOut(val remainingSeconds: Int) : PinVerifyResult()
 }
 
+/**
+ * Stores salted PBKDF2WithHmacSHA256 hashes (never plaintext PINs) in app-private SharedPreferences
+ * using synchronous commit() with immediate read-back verification.
+ * Avoids deprecated EncryptedSharedPreferences / Samsung Knox Keystore corruption bugs that could
+ * lock out parents with phantom "wrong PIN" errors.
+ */
 class ParentAuthManager(private val context: Context) {
     companion object {
-        private const val PREF_NAME = "guard_parent_auth_secure"
+        private const val PREF_NAME = "guard_parent_auth_v2"
         private const val KEY_PIN_SALT = "pin_salt"
         private const val KEY_PIN_HASH = "pin_hash"
         private const val KEY_RECOVERY_SALT = "recovery_salt"
@@ -32,28 +36,16 @@ class ParentAuthManager(private val context: Context) {
     }
 
     private val prefs: SharedPreferences by lazy {
-        try {
-            val masterKey = MasterKey.Builder(context)
-                .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-                .build()
-            EncryptedSharedPreferences.create(
-                context,
-                PREF_NAME,
-                masterKey,
-                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-            )
-        } catch (_: Exception) {
-            // Fallback to private SharedPreferences if Android Keystore fails after OS restore
-            context.getSharedPreferences("${PREF_NAME}_fallback", Context.MODE_PRIVATE)
-        }
+        context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
     }
 
     private var failedAttempts = 0
     private var lockoutUntilElapsedMs = 0L
 
     fun isPinConfigured(): Boolean {
-        return !prefs.getString(KEY_PIN_HASH, null).isNullOrBlank()
+        val salt = prefs.getString(KEY_PIN_SALT, null)
+        val hash = prefs.getString(KEY_PIN_HASH, null)
+        return !salt.isNullOrBlank() && !hash.isNullOrBlank()
     }
 
     fun isOnboardingDone(): Boolean = prefs.getBoolean(KEY_ONBOARDING_DONE, false)
@@ -76,19 +68,24 @@ class ParentAuthManager(private val context: Context) {
 
     /**
      * Configures a new PIN and generates a one-time displayable recovery code.
+     * Performs synchronous commit() + immediate read-back verification so a bad write can never happen silently.
      */
     fun setupInitialPin(pin: String): String {
-        require(PinHasher.isValidPinFormat(pin)) { "PIN 必須為 4 到 6 位數字" }
-        val pinHashed = PinHasher.hashSecret(pin)
+        val cleanPin = pin.trim()
+        require(PinHasher.isValidPinFormat(cleanPin)) { "PIN 必須為 4 到 6 位數字" }
+        val pinHashed = PinHasher.hashSecret(cleanPin)
         val recoveryCode = PinHasher.generateRecoveryCode()
         val recoveryHashed = PinHasher.hashSecret(PinHasher.normalizeRecoveryCode(recoveryCode))
 
-        prefs.edit()
+        val committed = prefs.edit()
             .putString(KEY_PIN_SALT, pinHashed.saltBase64)
             .putString(KEY_PIN_HASH, pinHashed.hashBase64)
             .putString(KEY_RECOVERY_SALT, recoveryHashed.saltBase64)
             .putString(KEY_RECOVERY_HASH, recoveryHashed.hashBase64)
             .commit()
+
+        check(committed) { "密碼寫入本機儲存失敗，請再試一次" }
+        check(verifyPinRaw(cleanPin)) { "密碼存檔自我驗證失敗，請再試一次" }
 
         failedAttempts = 0
         lockoutUntilElapsedMs = 0L
@@ -96,12 +93,14 @@ class ParentAuthManager(private val context: Context) {
     }
 
     fun changePin(newPin: String) {
-        require(PinHasher.isValidPinFormat(newPin)) { "PIN 必須為 4 到 6 位數字" }
-        val pinHashed = PinHasher.hashSecret(newPin)
-        prefs.edit()
+        val cleanPin = newPin.trim()
+        require(PinHasher.isValidPinFormat(cleanPin)) { "PIN 必須為 4 到 6 位數字" }
+        val pinHashed = PinHasher.hashSecret(cleanPin)
+        val committed = prefs.edit()
             .putString(KEY_PIN_SALT, pinHashed.saltBase64)
             .putString(KEY_PIN_HASH, pinHashed.hashBase64)
             .commit()
+        check(committed && verifyPinRaw(cleanPin)) { "新密碼寫入驗證失敗" }
         failedAttempts = 0
         lockoutUntilElapsedMs = 0L
     }
@@ -111,15 +110,19 @@ class ParentAuthManager(private val context: Context) {
         return if (remainMs > 0L) ceil(remainMs / 1000.0).toInt() else 0
     }
 
+    private fun verifyPinRaw(pin: String): Boolean {
+        val salt = prefs.getString(KEY_PIN_SALT, "").orEmpty()
+        val hash = prefs.getString(KEY_PIN_HASH, "").orEmpty()
+        return PinHasher.verifySecret(pin.trim(), salt, hash)
+    }
+
     fun verifyPin(pin: String): PinVerifyResult {
         val lockoutSec = getLockoutRemainingSeconds()
         if (lockoutSec > 0) {
             return PinVerifyResult.LockedOut(lockoutSec)
         }
 
-        val salt = prefs.getString(KEY_PIN_SALT, "").orEmpty()
-        val hash = prefs.getString(KEY_PIN_HASH, "").orEmpty()
-        return if (PinHasher.verifySecret(pin, salt, hash)) {
+        return if (verifyPinRaw(pin)) {
             failedAttempts = 0
             lockoutUntilElapsedMs = 0L
             PinVerifyResult.Success
@@ -136,13 +139,14 @@ class ParentAuthManager(private val context: Context) {
     }
 
     fun verifyRecoveryCodeAndResetPin(recoveryCodeInput: String, newPin: String): Boolean {
-        if (!PinHasher.isValidPinFormat(newPin)) return false
+        val cleanPin = newPin.trim()
+        if (!PinHasher.isValidPinFormat(cleanPin)) return false
         val salt = prefs.getString(KEY_RECOVERY_SALT, "").orEmpty()
         val hash = prefs.getString(KEY_RECOVERY_HASH, "").orEmpty()
         val normalized = PinHasher.normalizeRecoveryCode(recoveryCodeInput)
         if (!PinHasher.verifySecret(normalized, salt, hash)) return false
 
-        changePin(newPin)
+        changePin(cleanPin)
         return true
     }
 

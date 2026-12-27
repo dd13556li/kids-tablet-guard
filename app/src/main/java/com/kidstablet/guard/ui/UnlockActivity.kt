@@ -86,21 +86,27 @@ class UnlockActivity : FragmentActivity() {
                         GuardAccessibilityService.activeInstance?.dismissOverlay()
                         launchTargetApp(targetPackage)
                         finish()
+                    },
+                    onStartAdultPause = {
+                        app.stateRepository.startAdultPause(autoResumeOnScreenOff = true)
+                        GuardAccessibilityService.activeInstance?.dismissOverlay()
+                        finish()
                     }
                 )
             }
         }
     }
 
-    override fun onResume() {
-        super.onResume()
+    override fun onStart() {
+        super.onStart()
+        // Use onStart/onStop (NOT onPause) because BiometricPrompt triggers onPause while still active!
         GuardAccessibilityService.isUnlockActivityForeground = true
         GuardAccessibilityService.activeInstance?.dismissOverlay()
     }
 
-    override fun onPause() {
+    override fun onStop() {
         GuardAccessibilityService.isUnlockActivityForeground = false
-        super.onPause()
+        super.onStop()
     }
 
     private fun launchTargetApp(packageName: String) {
@@ -121,7 +127,8 @@ private fun UnlockDialogContent(
     targetLabel: String,
     onCancel: () -> Unit,
     onGrantTemporary: (Int) -> Unit,
-    onAllowPermanently: () -> Unit
+    onAllowPermanently: () -> Unit,
+    onStartAdultPause: () -> Unit
 ) {
     var authenticated by remember { mutableStateOf(false) }
     var pin by remember { mutableStateOf("") }
@@ -230,9 +237,16 @@ private fun UnlockDialogContent(
                     }
                     Spacer(Modifier.height(8.dp))
                     OutlinedButton(
-                        onClick = onCancel,
+                        onClick = onStartAdultPause,
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Text("大人暫停守護（關螢幕自動恢復）")
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    TextButton(
+                        onClick = onCancel,
+                        modifier = Modifier.fillMaxWidth()
                     ) {
                         Text("取消")
                     }

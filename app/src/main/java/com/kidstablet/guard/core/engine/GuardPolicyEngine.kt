@@ -32,13 +32,21 @@ class SystemGuardClock : GuardClock {
 
 /**
  * Pure Kotlin stateful policy engine for Kids Tablet Guard.
- * Thread-safe via synchronized methods; zero Android runtime dependencies so all edge cases are unit tested.
+ *
+ * Fail-safe anti-soft-brick design:
+ * 1. `guardEnabled` defaults to `false` until parent explicitly activates it after setup.
+ * 2. Core Android/Samsung system & non-launcher helper components are exempt (only launchable apps
+ *    and explicit PROTECTED_SYSTEM_PACKAGES are governed).
+ * 3. `parentSetupGraceUntilElapsedMs` allows Settings while parent is configuring permissions.
+ * 4. Automatic Loop Circuit Breaker: if the same package triggers >= 6 blocks within 4 seconds
+ *    (signature of an unclosable persistent system overlay), it auto-pauses blocking for that
+ *    package for 60 seconds so the device can NEVER enter an inescapable lock loop.
  */
 class GuardPolicyEngine(
     private val clock: GuardClock,
     private val ownPackageName: String = "com.kidstablet.guard"
 ) {
-    var guardEnabled: Boolean = true
+    var guardEnabled: Boolean = false
         private set
 
     var bedtimeConfig: BedtimeConfig = BedtimeConfig()
@@ -48,14 +56,24 @@ class GuardPolicyEngine(
         private set
 
     private var lastKnownEpochDay: Long = clock.currentEpochDay()
+    private var parentSetupGraceUntilElapsedMs: Long = 0L
 
     private val rules = linkedMapOf<String, AppRule>()
     private val dailyProgress = linkedMapOf<String, DailyAppProgress>()
     private val tempGrants = linkedMapOf<String, TempGrant>()
     private val dynamicExemptPackages = mutableSetOf<String>()
 
+    // Loop circuit breaker state: package -> recent block timestamps (ms) & cooldown exemption
+    private val recentBlockTimestamps = mutableMapOf<String, ArrayDeque<Long>>()
+    private val circuitBreakerExemptUntilMs = mutableMapOf<String, Long>()
+
     companion object {
+        const val CIRCUIT_BREAKER_WINDOW_MS = 4_000L
+        const val CIRCUIT_BREAKER_THRESHOLD = 6
+        const val CIRCUIT_BREAKER_PAUSE_MS = 60_000L
+
         val STATIC_SYSTEM_EXEMPT_PACKAGES = setOf(
+            "android",
             "com.android.systemui",
             "com.android.permissioncontroller",
             "com.google.android.permissioncontroller",
@@ -73,7 +91,7 @@ class GuardPolicyEngine(
             "com.android.server.telecom",
             "com.samsung.android.app.cocktailbarservice",
             "com.google.android.gms",
-            // Accessibility / floating volume & assistant menus + Tab S9 FE S-Pen Air Command
+            // Accessibility / floating volume & assistant menus + Tab S9 FE S-Pen & One UI 9 tools
             "com.samsung.accessibility",
             "com.google.android.marvin.talkback",
             "com.google.android.accessibility.switchaccess",
@@ -81,7 +99,9 @@ class GuardPolicyEngine(
             "com.samsung.android.service.aircommand",
             "com.samsung.android.app.smartcapture",
             "com.samsung.android.sidegesturepad",
-            "com.samsung.android.app.aodservice"
+            "com.samsung.android.app.aodservice",
+            "com.samsung.android.dynamiclock",
+            "com.samsung.android.lool"
         )
 
         val PROTECTED_SYSTEM_PACKAGES = setOf(
@@ -96,6 +116,12 @@ class GuardPolicyEngine(
             "com.samsung.android.game.gamehome",
             "com.samsung.android.app.spage"
         )
+
+        private val PARENT_SETUP_SETTINGS_PACKAGES = setOf(
+            "com.android.settings",
+            "com.google.android.packageinstaller",
+            "com.samsung.android.packageinstaller"
+        )
     }
 
     @Synchronized
@@ -107,6 +133,18 @@ class GuardPolicyEngine(
     fun updateDynamicExemptPackages(packages: Set<String>) {
         dynamicExemptPackages.clear()
         dynamicExemptPackages.addAll(packages)
+        dynamicExemptPackages.removeAll(PROTECTED_SYSTEM_PACKAGES)
+    }
+
+    @Synchronized
+    fun grantParentSetupGrace(durationMinutes: Int = 3) {
+        require(durationMinutes >= 1) { "durationMinutes must be >= 1" }
+        parentSetupGraceUntilElapsedMs = clock.elapsedRealtimeMs() + durationMinutes * 60_000L
+    }
+
+    @Synchronized
+    fun clearParentSetupGrace() {
+        parentSetupGraceUntilElapsedMs = 0L
     }
 
     @Synchronized
@@ -214,8 +252,41 @@ class GuardPolicyEngine(
     }
 
     /**
-     * Evaluate all currently visible windows (handles Samsung Split-Screen, Pop-up View, PiP, Circle to Search).
-     * Returns the first violating or confirmation-requiring decision, or Allow if all visible windows are permitted.
+     * Records a block trigger for [packageName].
+     * Returns `true` if the fail-safe circuit breaker just tripped (meaning >= 6 consecutive blocks
+     * fired within 4 seconds for the same package — an unclosable persistent overlay loop).
+     * When tripped, this package is automatically allowed for 60 seconds so the device is NEVER trapped.
+     */
+    @Synchronized
+    fun recordBlockAndCheckCircuitBreaker(packageName: String): Boolean {
+        val nowMs = clock.elapsedRealtimeMs()
+        val queue = recentBlockTimestamps.getOrPut(packageName) { ArrayDeque() }
+        while (queue.isNotEmpty() && (nowMs - queue.first()) > CIRCUIT_BREAKER_WINDOW_MS) {
+            queue.removeFirst()
+        }
+        queue.addLast(nowMs)
+
+        if (queue.size >= CIRCUIT_BREAKER_THRESHOLD) {
+            queue.clear()
+            circuitBreakerExemptUntilMs[packageName] = nowMs + CIRCUIT_BREAKER_PAUSE_MS
+            return true
+        }
+        return false
+    }
+
+    @Synchronized
+    fun isCircuitBreakerActive(packageName: String): Boolean {
+        val nowMs = clock.elapsedRealtimeMs()
+        val until = circuitBreakerExemptUntilMs[packageName] ?: return false
+        if (nowMs >= until) {
+            circuitBreakerExemptUntilMs.remove(packageName)
+            return false
+        }
+        return true
+    }
+
+    /**
+     * Evaluate all currently visible application windows (handles Samsung Split-Screen, Pop-up View, PiP, Circle to Search).
      */
     @Synchronized
     fun evaluateVisiblePackages(visiblePackages: Collection<String>): GuardDecision {
@@ -225,6 +296,7 @@ class GuardPolicyEngine(
         if (adultPauseState.active) return GuardDecision.Allow
         checkDayRolloverLocked()
         pruneExpiredGrantsLocked(nowMs)
+        pruneExpiredCircuitBreakersLocked(nowMs)
 
         var pendingConfirmation: GuardDecision.RequireQuotaConfirmation? = null
         for (pkg in visiblePackages) {
@@ -247,6 +319,17 @@ class GuardPolicyEngine(
 
     private fun evaluateSinglePackageLocked(packageName: String, nowMs: Long): GuardDecision {
         if (isSystemExempt(packageName)) return GuardDecision.Allow
+
+        // Parent actively jumping to Android Settings from our authenticated app
+        if (nowMs < parentSetupGraceUntilElapsedMs && packageName in PARENT_SETUP_SETTINGS_PACKAGES) {
+            return GuardDecision.Allow
+        }
+
+        // Fail-safe loop circuit breaker active for this package
+        val breakerUntil = circuitBreakerExemptUntilMs[packageName]
+        if (breakerUntil != null && nowMs < breakerUntil) {
+            return GuardDecision.Allow
+        }
 
         // Active parent temporary grant overrides Locked / Quota / Bedtime
         val grant = tempGrants[packageName]
@@ -294,13 +377,11 @@ class GuardPolicyEngine(
         val progress = dailyProgress[rule.packageName]
             ?: DailyAppProgress(packageName = rule.packageName, epochDay = lastKnownEpochDay)
 
-        // Already inside an active paid quota session
         val active = progress.activeSession
         if (active != null && active.remainingSeconds > 0) {
             return GuardDecision.Allow
         }
 
-        // Check cooldown before allowing next session
         if (progress.cooldownUntilElapsedMs > nowMs) {
             val remainSec = ceil((progress.cooldownUntilElapsedMs - nowMs) / 1000.0).toInt().coerceAtLeast(1)
             val remainMin = ceil(remainSec / 60.0).toInt()
@@ -330,14 +411,10 @@ class GuardPolicyEngine(
             )
         }
 
-        // Auto-start without confirmation if disabled by parent
         startQuotaSessionLocked(rule, nowMs)
         return GuardDecision.Allow
     }
 
-    /**
-     * Called when the child taps "開始使用（扣 1 次）" on the accidental-tap confirmation overlay.
-     */
     @Synchronized
     fun confirmStartQuotaSession(packageName: String): Boolean {
         checkDayRolloverLocked()
@@ -377,11 +454,6 @@ class GuardPolicyEngine(
         )
     }
 
-    /**
-     * Advance active timers by [deltaSeconds].
-     * - Quota sessions ONLY count down when [isScreenInteractive] is true AND the app is in [visiblePackages].
-     * - Temporary grants use real elapsed time (wall countdown from parent's unlock moment).
-     */
     @Synchronized
     fun tick(
         visiblePackages: Set<String>,
@@ -391,6 +463,7 @@ class GuardPolicyEngine(
         if (deltaSeconds <= 0) return TickResult()
         val nowMs = clock.elapsedRealtimeMs()
         checkDayRolloverLocked()
+        pruneExpiredCircuitBreakersLocked(nowMs)
 
         val adultPauseExpired = checkAdultPauseExpiryLocked(nowMs)
 
@@ -399,7 +472,6 @@ class GuardPolicyEngine(
         val warnings = mutableListOf<Pair<String, Int>>()
         var primaryCountdown: ActiveCountdownSummary? = null
 
-        // 1. Check temporary grants (monotonic wall timer)
         val grantIterator = tempGrants.entries.iterator()
         while (grantIterator.hasNext()) {
             val (pkg, grant) = grantIterator.next()
@@ -419,7 +491,6 @@ class GuardPolicyEngine(
             }
         }
 
-        // 2. Track daily usage & count down active quota sessions only while screen is on & app is visible
         if (isScreenInteractive && guardEnabled && !adultPauseState.active) {
             for (pkg in visiblePackages) {
                 if (pkg.isBlank() || isSystemExempt(pkg)) continue
@@ -428,7 +499,6 @@ class GuardPolicyEngine(
                     ?: DailyAppProgress(packageName = pkg, epochDay = lastKnownEpochDay)
                 var updated = current.copy(totalUsageSeconds = current.totalUsageSeconds + deltaSeconds)
 
-                // If covered by a temporary grant, do not drain quota session seconds
                 val hasTempGrant = tempGrants[pkg]?.let { it.expiresAtElapsedMs > nowMs } == true
                 val active = updated.activeSession
                 if (!hasTempGrant && active != null) {
@@ -489,7 +559,6 @@ class GuardPolicyEngine(
 
     private fun checkDayRolloverLocked() {
         val today = clock.currentEpochDay()
-        // Only roll over forward — ignore backward wall-clock manipulation attempts!
         if (today > lastKnownEpochDay) {
             lastKnownEpochDay = today
             dailyProgress.clear()
@@ -500,6 +569,15 @@ class GuardPolicyEngine(
         val it = tempGrants.entries.iterator()
         while (it.hasNext()) {
             if (it.next().value.expiresAtElapsedMs <= nowMs) {
+                it.remove()
+            }
+        }
+    }
+
+    private fun pruneExpiredCircuitBreakersLocked(nowMs: Long) {
+        val it = circuitBreakerExemptUntilMs.entries.iterator()
+        while (it.hasNext()) {
+            if (it.next().value <= nowMs) {
                 it.remove()
             }
         }

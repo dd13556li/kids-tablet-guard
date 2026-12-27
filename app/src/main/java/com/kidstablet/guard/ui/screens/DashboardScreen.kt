@@ -132,43 +132,62 @@ fun DashboardScreen(
                 }
             )
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(20.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Shield,
-                    contentDescription = null,
-                    tint = if (snapshot.guardEnabled && !snapshot.adultPauseState.active) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        GuardWarningText
+            Column(modifier = Modifier.padding(20.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Shield,
+                        contentDescription = null,
+                        tint = if (snapshot.guardEnabled && !snapshot.adultPauseState.active) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            GuardWarningText
+                        }
+                    )
+                    Spacer(Modifier.width(14.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        val statusHeadline = when {
+                            !snapshot.guardEnabled -> "學習守護待機中（尚未啟動）"
+                            snapshot.adultPauseState.active -> "大人使用模式（守護暫停中）"
+                            else -> "學習守護運作中"
+                        }
+                        val statusDetail = when {
+                            !snapshot.guardEnabled -> "請先至「應用規則」確認佳音英語、Google 翻譯為永遠開放，再點下方開啟守護"
+                            snapshot.adultPauseState.active && snapshot.adultPauseState.autoResumeOnScreenOff ->
+                                "關閉平板螢幕並鎖屏後，將自動恢復守護"
+                            snapshot.adultPauseState.active -> "暫停期間不攔截任何應用程式"
+                            else -> "永遠開放 $alwaysAllowedCount 個學習程式｜配額管制 $quotaCount 個｜其餘預設鎖定"
+                        }
+                        Text(statusHeadline, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(4.dp))
+                        Text(statusDetail, style = MaterialTheme.typography.bodyMedium)
                     }
-                )
-                Spacer(Modifier.width(14.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    val statusHeadline = when {
-                        !snapshot.guardEnabled -> "學習守護已關閉"
-                        snapshot.adultPauseState.active -> "大人使用模式（守護暫停中）"
-                        else -> "學習守護運作中"
-                    }
-                    val statusDetail = when {
-                        !snapshot.guardEnabled -> "所有應用程式目前皆不受限制"
-                        snapshot.adultPauseState.active && snapshot.adultPauseState.autoResumeOnScreenOff ->
-                            "關閉平板螢幕並鎖屏後，將自動恢復守護"
-                        snapshot.adultPauseState.active -> "暫停期間不攔截任何應用程式"
-                        else -> "永遠開放 $alwaysAllowedCount 個學習程式｜配額管制 $quotaCount 個｜其餘預設鎖定"
-                    }
-                    Text(statusHeadline, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.height(4.dp))
-                    Text(statusDetail, style = MaterialTheme.typography.bodyMedium)
+                    Switch(
+                        checked = snapshot.guardEnabled,
+                        onCheckedChange = { repository.setGuardEnabled(it) }
+                    )
                 }
-                Switch(
-                    checked = snapshot.guardEnabled,
-                    onCheckedChange = { repository.setGuardEnabled(it) }
-                )
+
+                if (!snapshot.guardEnabled && permissionHealth.coreReady) {
+                    Spacer(Modifier.height(14.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(
+                            onClick = { repository.setGuardEnabled(true) },
+                            colors = ButtonDefaults.buttonColors(containerColor = GuardSecondary),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text("確認無誤，開始啟動學習守護", fontWeight = FontWeight.Bold)
+                        }
+                        OutlinedButton(
+                            onClick = onNavigateToRules,
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text("先檢查允許清單")
+                        }
+                    }
+                }
             }
         }
 
