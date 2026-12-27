@@ -92,6 +92,17 @@ class UnlockActivity : FragmentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        GuardAccessibilityService.isUnlockActivityForeground = true
+        GuardAccessibilityService.activeInstance?.dismissOverlay()
+    }
+
+    override fun onPause() {
+        GuardAccessibilityService.isUnlockActivityForeground = false
+        super.onPause()
+    }
+
     private fun launchTargetApp(packageName: String) {
         val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
         if (launchIntent != null) {

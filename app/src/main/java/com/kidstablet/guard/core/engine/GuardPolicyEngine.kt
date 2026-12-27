@@ -72,7 +72,16 @@ class GuardPolicyEngine(
             "com.samsung.android.incallui",
             "com.android.server.telecom",
             "com.samsung.android.app.cocktailbarservice",
-            "com.google.android.gms"
+            "com.google.android.gms",
+            // Accessibility / floating volume & assistant menus + Tab S9 FE S-Pen Air Command
+            "com.samsung.accessibility",
+            "com.google.android.marvin.talkback",
+            "com.google.android.accessibility.switchaccess",
+            "com.samsung.android.soundassistant",
+            "com.samsung.android.service.aircommand",
+            "com.samsung.android.app.smartcapture",
+            "com.samsung.android.sidegesturepad",
+            "com.samsung.android.app.aodservice"
         )
 
         val PROTECTED_SYSTEM_PACKAGES = setOf(
@@ -200,6 +209,7 @@ class GuardPolicyEngine(
         if (packageName in PROTECTED_SYSTEM_PACKAGES) return false
         if (packageName in STATIC_SYSTEM_EXEMPT_PACKAGES) return true
         if (packageName in dynamicExemptPackages) return true
+        if (packageName.contains("accessibility", ignoreCase = true)) return true
         return false
     }
 

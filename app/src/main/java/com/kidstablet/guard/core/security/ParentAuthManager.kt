@@ -59,13 +59,13 @@ class ParentAuthManager(private val context: Context) {
     fun isOnboardingDone(): Boolean = prefs.getBoolean(KEY_ONBOARDING_DONE, false)
 
     fun setOnboardingDone(done: Boolean) {
-        prefs.edit().putBoolean(KEY_ONBOARDING_DONE, done).apply()
+        prefs.edit().putBoolean(KEY_ONBOARDING_DONE, done).commit()
     }
 
     fun isBiometricEnabled(): Boolean = prefs.getBoolean(KEY_BIOMETRIC_ENABLED, true)
 
     fun setBiometricEnabled(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_BIOMETRIC_ENABLED, enabled).apply()
+        prefs.edit().putBoolean(KEY_BIOMETRIC_ENABLED, enabled).commit()
     }
 
     fun canUseBiometric(): Boolean {
@@ -88,7 +88,7 @@ class ParentAuthManager(private val context: Context) {
             .putString(KEY_PIN_HASH, pinHashed.hashBase64)
             .putString(KEY_RECOVERY_SALT, recoveryHashed.saltBase64)
             .putString(KEY_RECOVERY_HASH, recoveryHashed.hashBase64)
-            .apply()
+            .commit()
 
         failedAttempts = 0
         lockoutUntilElapsedMs = 0L
@@ -101,7 +101,7 @@ class ParentAuthManager(private val context: Context) {
         prefs.edit()
             .putString(KEY_PIN_SALT, pinHashed.saltBase64)
             .putString(KEY_PIN_HASH, pinHashed.hashBase64)
-            .apply()
+            .commit()
         failedAttempts = 0
         lockoutUntilElapsedMs = 0L
     }

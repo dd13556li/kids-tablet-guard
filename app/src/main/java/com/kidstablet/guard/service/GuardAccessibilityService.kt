@@ -2,6 +2,7 @@ package com.kidstablet.guard.service
 
 import android.accessibilityservice.AccessibilityService
 import android.content.Intent
+import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityWindowInfo
 import com.kidstablet.guard.GuardApplication
@@ -12,8 +13,9 @@ import java.lang.ref.WeakReference
 
 /**
  * Primary real-time window monitor.
- * Scans ALL interactive windows simultaneously so Samsung Split Screen, Pop-up View,
- * YouTube Picture-in-Picture (PiP), and Circle to Search overlays are all caught instantly.
+ * Scans ALL interactive application windows simultaneously so Samsung Split Screen, Pop-up View,
+ * YouTube Picture-in-Picture (PiP), and Circle to Search overlays are all caught instantly,
+ * while ignoring Accessibility/IME/Magnification overlays and never blocking our own unlock UI.
  */
 class GuardAccessibilityService : AccessibilityService() {
 
@@ -21,12 +23,16 @@ class GuardAccessibilityService : AccessibilityService() {
         @Volatile
         private var instanceRef: WeakReference<GuardAccessibilityService>? = null
 
+        @Volatile
+        var isUnlockActivityForeground: Boolean = false
+
         val activeInstance: GuardAccessibilityService?
             get() = instanceRef?.get()
     }
 
     private lateinit var overlayController: GuardOverlayController
     private var lastEventPackage: String? = null
+    private var unlockTransitionGraceUntilMs: Long = 0L
 
     private val app: GuardApplication
         get() = application as GuardApplication
@@ -45,7 +51,7 @@ class GuardAccessibilityService : AccessibilityService() {
         if (!pkg.isNullOrBlank()) {
             lastEventPackage = pkg
         }
-        // Avoid reacting to our own overlay window events
+        // Never react to our own app or overlay window events
         if (pkg == packageName) return
 
         enforceNow(hintPackage = pkg)
@@ -70,7 +76,9 @@ class GuardAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * Collects package names of all currently visible application/overlay windows.
+     * Collects package names of currently visible application/system windows,
+     * explicitly ignoring Accessibility overlays (like floating volume Assistant Menu),
+     * input methods, split-screen dividers, and magnification overlays.
      */
     fun collectVisiblePackages(hintPackage: String? = null): Set<String> {
         val packages = linkedSetOf<String>()
@@ -78,7 +86,12 @@ class GuardAccessibilityService : AccessibilityService() {
         runCatching {
             val allWindows = windows ?: emptyList()
             for (win in allWindows) {
-                if (win.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY) continue
+                when (win.type) {
+                    AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY,
+                    AccessibilityWindowInfo.TYPE_INPUT_METHOD,
+                    AccessibilityWindowInfo.TYPE_SPLIT_SCREEN_DIVIDER,
+                    AccessibilityWindowInfo.TYPE_MAGNIFICATION_OVERLAY -> continue
+                }
                 val rootPkg = win.root?.packageName?.toString()
                 if (!rootPkg.isNullOrBlank()) {
                     packages.add(rootPkg)
@@ -105,12 +118,21 @@ class GuardAccessibilityService : AccessibilityService() {
 
     fun enforceNow(hintPackage: String? = null) {
         if (!::overlayController.isInitialized) return
+
+        // While parent is opening or interacting with UnlockActivity (fingerprint/PIN grant),
+        // never re-pop the block overlay or kick back to home.
+        if (isUnlockActivityForeground || SystemClock.elapsedRealtime() < unlockTransitionGraceUntilMs) {
+            overlayController.dismiss()
+            return
+        }
+
         val repo = app.stateRepository
         val visible = collectVisiblePackages(hintPackage)
         if (visible.isEmpty()) return
 
-        // If parent is inside our own app (MainActivity or UnlockActivity), never show overlay
-        if (packageName in visible && visible.all { it == packageName || repo.engine.isSystemExempt(it) }) {
+        // Always allow our own app (MainActivity or UnlockActivity) without interruption,
+        // even if another floating system/accessibility helper window is visible simultaneously.
+        if (packageName in visible) {
             overlayController.dismiss()
             return
         }
@@ -173,6 +195,9 @@ class GuardAccessibilityService : AccessibilityService() {
     }
 
     private fun launchParentUnlock(targetPackage: String, appLabel: String) {
+        // Give UnlockActivity a 4-second launch grace window so no race condition re-blocks it
+        unlockTransitionGraceUntilMs = SystemClock.elapsedRealtime() + 4_000L
+        overlayController.dismiss()
         val intent = Intent(this, UnlockActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             putExtra(UnlockActivity.EXTRA_TARGET_PACKAGE, targetPackage)

@@ -207,4 +207,16 @@ class GuardPolicyEngineTest {
         clock.minute = 0
         assertTrue(engine.evaluatePackage(pkgYouTube) is GuardDecision.RequireQuotaConfirmation)
     }
+
+    @Test
+    fun accessibilityFloatingVolumeAndSPenOverlaysAreAlwaysExempt() {
+        val visibleWithAssistant = listOf(
+            pkgJoyEnglish,
+            "com.samsung.accessibility",
+            "com.google.android.marvin.talkback",
+            "com.samsung.android.service.aircommand",
+            "com.samsung.android.accessibility.assistant"
+        )
+        assertEquals(GuardDecision.Allow, engine.evaluateVisiblePackages(visibleWithAssistant))
+    }
 }

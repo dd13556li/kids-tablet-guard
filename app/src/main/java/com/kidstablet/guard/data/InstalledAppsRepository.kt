@@ -1,9 +1,11 @@
 package com.kidstablet.guard.data
 
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.drawable.Drawable
+import android.view.accessibility.AccessibilityManager
 import android.view.inputmethod.InputMethodManager
 import com.kidstablet.guard.core.engine.GuardPolicyEngine
 
@@ -57,8 +59,8 @@ class InstalledAppsRepository(private val context: Context) {
     }
 
     /**
-     * Dynamically resolves current Home launcher and active IME packages so we never accidentally
-     * block the user's home screen or keyboard.
+     * Dynamically resolves current Home launcher, active IME, and enabled Accessibility Services
+     * so we never block the home screen, keyboard, or floating volume/assistant menus.
      */
     fun resolveDynamicSystemExemptPackages(): Set<String> {
         val exempt = mutableSetOf<String>()
@@ -74,6 +76,12 @@ class InstalledAppsRepository(private val context: Context) {
         val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
         imm?.enabledInputMethodList?.forEach { imi ->
             exempt.add(imi.packageName)
+        }
+
+        // All enabled Accessibility Services (Samsung 協助工具, Android 無障礙選單, floating volume controls, etc.)
+        val am = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
+        am?.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)?.forEach { info ->
+            info.resolveInfo?.serviceInfo?.packageName?.let { exempt.add(it) }
         }
 
         // Never exempt protected system packages even if matched
