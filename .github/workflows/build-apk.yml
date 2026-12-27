@@ -3,7 +3,11 @@ name: Build Android APK
 on:
   push:
     branches: [ main ]
+    tags: [ 'v*' ]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -30,8 +34,31 @@ jobs:
       - name: Build Debug APK
         run: gradle assembleDebug --no-daemon
 
+      - name: Rename APK for download
+        run: |
+          TAG="${GITHUB_REF_NAME:-dev}"
+          cp app/build/outputs/apk/debug/app-debug.apk "kids-tablet-guard-${TAG}.apk"
+
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: kids-tablet-guard-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: kids-tablet-guard-*.apk
+
+      - name: Publish GitHub Release on tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          gh release create "$TAG" "kids-tablet-guard-${TAG}.apk" \
+            --title "$TAG 學習守護（Samsung Tab S9 FE）" \
+            --notes "### 本版重點
+          - 保留原本三星平板桌面，背景無感常駐守護
+          - 首次啟動自動辨識《Joy English 佳音英語》與《Google 翻譯》為永遠開放
+          - 三層規則：永遠開放 / 每日配額（N 次 × M 分鐘、冷卻間隔、防誤觸確認彈窗、黑屏暫停）/ 完全鎖定
+          - 攔截畫面直接支援家長電源鍵指紋／自訂 PIN 2 秒臨時放行
+          - 大人共用暫停模式（關閉平板螢幕自動恢復守護）
+          - 支援分割畫面、彈出視窗、YouTube 子母畫面（PiP）與畫圈搜尋全視窗攔截
+
+          安裝步驟請見 [Samsung Tab S9 FE 安裝與首次設定指南](https://github.com/dd13556li/kids-tablet-guard/blob/main/docs/TAB_S9_FE_SETUP_GUIDE.md)"
